@@ -2,7 +2,6 @@ package com.example.sudokucozucu;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
-import android.content.SharedPreferences;
 import android.graphics.*;
 import android.os.Handler;
 import android.os.Looper;
@@ -16,24 +15,16 @@ public class SolverService extends AccessibilityService {
     private WindowManager wm;
     private LinearLayout bar;
     private Button solveButton;
-    private SharedPreferences prefs;
-    private Reader reader;
     private boolean running;
     private int run;
 
     @Override protected void onServiceConnected() {
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
-        prefs = getSharedPreferences("cal", MODE_PRIVATE);
-        reader = new Reader();
         bar = new LinearLayout(this);
         solveButton = new Button(this);
         solveButton.setText("ÇÖZ");
         solveButton.setOnClickListener(v -> { if (running) stop(); else start(); });
-        Button cal = new Button(this);
-        cal.setText("AYAR");
-        cal.setOnClickListener(v -> { stop(); calibrate(); });
         bar.addView(solveButton);
-        bar.addView(cal);
         WindowManager.LayoutParams p = params(-2, -2);
         p.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         p.y = 80;
@@ -53,39 +44,7 @@ public class SolverService extends AccessibilityService {
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
 
-    private void calibrate() {
-        String[] steps = {"Tahtanın SOL ÜST köşesine dokun", "Tahtanın SAĞ ALT köşesine dokun",
-                "Alttaki 1 tuşuna dokun", "Alttaki 9 tuşuna dokun"};
-        TextView v = new TextView(this);
-        v.setBackgroundColor(0x33000000);
-        v.setTextColor(Color.RED);
-        v.setTextSize(22);
-        v.setGravity(Gravity.CENTER_HORIZONTAL);
-        v.setPadding(20, 250, 20, 0);
-        v.setText(steps[0]);
-        float[] pts = new float[8];
-        int[] n = {0};
-        v.setOnTouchListener((view, e) -> {
-            if (e.getAction() != MotionEvent.ACTION_UP) return true;
-            pts[n[0] * 2] = e.getRawX();
-            pts[n[0] * 2 + 1] = e.getRawY();
-            if (++n[0] < 4) v.setText(steps[n[0]]);
-            else {
-                SharedPreferences.Editor ed = prefs.edit();
-                for (int i = 0; i < 8; i++) ed.putFloat("p" + i, pts[i]);
-                ed.apply();
-                wm.removeView(v);
-                toast("Ayar kaydedildi");
-            }
-            return true;
-        });
-        wm.addView(v, params(-1, -1));
-    }
-
     private void start() {
-        if (!prefs.contains("p7")) { toast("Önce AYAR yap"); return; }
-        float[] p = new float[8];
-        for (int i = 0; i < 8; i++) p[i] = prefs.getFloat("p" + i, 0);
         running = true;
         int id = ++run;
         bar.setVisibility(View.INVISIBLE);
@@ -96,7 +55,7 @@ public class SolverService extends AccessibilityService {
                 Bitmap shot = hw.copy(Bitmap.Config.ARGB_8888, false);
                 r.getHardwareBuffer().close();
                 bar.setVisibility(View.VISIBLE);
-                if (id == run) play(id, shot, p);
+                if (id == run) play(id, shot);
             }
             @Override public void onFailure(int code) {
                 bar.setVisibility(View.VISIBLE);
@@ -106,23 +65,27 @@ public class SolverService extends AccessibilityService {
         }), 400);
     }
 
-    private void play(int id, Bitmap shot, float[] p) {
-        int[] grid, sol = new int[81];
-        try {
-            grid = reader.read(shot, p[0], p[1], p[2], p[3]);
-        } catch (IllegalArgumentException e) {
-            stop(); toast("Ayar ekran dışında, tekrar AYAR yap"); return;
+    private void play(int id, Bitmap shot) {
+        float sw = shot.getWidth(), sh = shot.getHeight();
+        float left = sw * Reader.LEFT, top = sh * Reader.TOP;
+        float cw = sw * (Reader.RIGHT - Reader.LEFT) / 9, ch = sh * (Reader.BOTTOM - Reader.TOP) / 9;
+        int w = (int) (cw * .72f), h = (int) (ch * .72f), count = 0;
+        int[] grid = new int[81], sol = new int[81], px = new int[w * h];
+        for (int i = 0; i < 81; i++) {
+            shot.getPixels(px, 0, w, (int) (left + (i % 9 + .14f) * cw), (int) (top + (i / 9 + .14f) * ch), w, h);
+            grid[i] = Reader.digit(px, w, h);
+            if (grid[i] != 0) count++;
         }
         if (Solver.solve(grid, sol) != 1) {
-            stop(); toast("Tahta yanlış okundu. Not/hata varsa sil veya tekrar AYAR yap"); return;
+            stop(); toast("Tahta okunamadı (" + count + " rakam görüldü)"); return;
         }
-        float cw = (p[2] - p[0]) / 9, ch = (p[3] - p[1]) / 9;
+        toast(count + " rakam okundu, çözülüyor");
         ArrayDeque<float[]> taps = new ArrayDeque<>();
         for (int i = 0; i < 81; i++) {
             if (grid[i] != 0) continue;
             float k = (sol[i] - 1) / 8f;
-            taps.add(new float[]{p[0] + (i % 9 + .5f) * cw, p[1] + (i / 9 + .5f) * ch});
-            taps.add(new float[]{p[4] + (p[6] - p[4]) * k, p[5] + (p[7] - p[5]) * k});
+            taps.add(new float[]{left + (i % 9 + .5f) * cw, top + (i / 9 + .5f) * ch});
+            taps.add(new float[]{sw * (Reader.KEY1 + (Reader.KEY9 - Reader.KEY1) * k), sh * Reader.KEY_Y});
         }
         solveButton.setText("DUR");
         next(id, taps);
